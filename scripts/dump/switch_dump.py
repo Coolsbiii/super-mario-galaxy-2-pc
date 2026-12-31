@@ -299,24 +299,33 @@ def key_candidates(hdr, keys, tickets, title_keys):
     """Candidate title keys for one NCA, best first.
 
     First the key its own header names: its key area (not rights-managed) or the common ticket of its rights id.
-    Then title.keys' entry for that rights id (a personalized-ticket dump keeps it there, already decrypted).
-    Last every common ticket key under every titlekek the keys file has: a repack can hold its ticket under
-    another rights id, and the section's own hash is the judge of which candidate is right.
+    Then title.keys' entry for that rights id, then any title.keys entry of the same title id (a repack can carry
+    another key generation's name), then the key area's own slot 2 (some repacks fill it even when rights-managed),
+    then every common ticket key under every titlekek the keys file has. The section's own hash is the judge.
     """
     out = []
+
+    def add(k):
+        if len(k) == 16 and k not in out:
+            out.append(k)
+
     try:
-        out.append(nca_ctr_key(hdr, keys, tickets))
+        add(nca_ctr_key(hdr, keys, tickets))
     except SystemExit:
         pass
     rights = hdr[0x230:0x240]
-    if rights in title_keys and title_keys[rights] not in out:
-        out.append(title_keys[rights])
+    add(title_keys.get(rights, b''))
+    title_id = hdr[0x210:0x218]
+    for rid, key in title_keys.items():
+        if rid[:8] == title_id:
+            add(key)
+    for name, kek in keys.items():
+        if name.startswith('key_area_key_application_') and len(kek) == 16:
+            add(decrypt(kek, modes.ECB(), hdr[0x300:0x340])[32:48])
     for encrypted in tickets.values():
         for name, kek in keys.items():
             if name.startswith('titlekek_') and len(kek) == 16:
-                k = decrypt(kek, modes.ECB(), encrypted)
-                if k not in out:
-                    out.append(k)
+                add(decrypt(kek, modes.ECB(), encrypted))
     return out
 
 
@@ -348,6 +357,12 @@ def main():
             records = []
             report['nca_error'] = str(e).removeprefix('switch_dump: ')
         report['ncas'] = [{k: v for k, v in r.items() if k != 'header'} for r in records]
+        print(f'switch_dump: container {report["container"]}, {len(entries)} entries, '
+              f'{len(tickets)} common ticket(s), {len(records)} NCA(s)', file=sys.stderr)
+        for r in records:
+            print(f'switch_dump: nca {r["title_id"]} type {r["content_type"]} keygen {r["key_generation"]} '
+                  f'rights {r["rights"].rstrip("0") or "none"} sections {r["section_types"]} {r["size"]} bytes',
+                  file=sys.stderr)
         try:
             chosen = program_ncas(records, args.title)
         except SystemExit as e:
@@ -360,7 +375,8 @@ def main():
             try:
                 candidates = key_candidates(hdr, keys, tickets, title_keys)
                 if not candidates:
-                    raise SystemExit('no ticket key and no title key for this rights-managed NCA')
+                    raise SystemExit(f'no ticket key and no title key for this rights-managed NCA '
+                                     f'(rights {record["rights"]}, keygen {record["key_generation"]})')
                 last = None
                 for ctr_key in candidates:
                     try:

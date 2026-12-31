@@ -358,11 +358,15 @@ def main():
             report['nca_error'] = str(e).removeprefix('switch_dump: ')
         report['ncas'] = [{k: v for k, v in r.items() if k != 'header'} for r in records]
         print(f'switch_dump: container {report["container"]}, {len(entries)} entries, '
-              f'{len(tickets)} common ticket(s), {len(records)} NCA(s)', file=sys.stderr)
+              f'{len(tickets)} common ticket(s), {len(records)} NCA(s), {len(title_keys)} title key(s)',
+              file=sys.stderr)
+        for name, offset, length in entries:
+            print(f'switch_dump: entry {name} {length} bytes', file=sys.stderr)
         for r in records:
             print(f'switch_dump: nca {r["title_id"]} type {r["content_type"]} keygen {r["key_generation"]} '
-                  f'rights {r["rights"].rstrip("0") or "none"} sections {r["section_types"]} {r["size"]} bytes',
-                  file=sys.stderr)
+                  f'rights {r["rights"].rstrip("0") or "none"} '
+                  f'titlekey {"yes" if bytes.fromhex(r["rights"]) in title_keys else "no"} '
+                  f'sections {r["section_types"]} {r["size"]} bytes', file=sys.stderr)
         try:
             chosen = program_ncas(records, args.title)
         except SystemExit as e:

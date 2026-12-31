@@ -79,8 +79,11 @@ jobs:
           python scripts/dump/fetch_zip_member.py "$ZIP_URL" "$MEMBER" build/dump/dump.nsp --connections 12
           curl -fsSL --retry 3 -o build/dump/prod.keys https://raw.githubusercontent.com/AfterHrs/prodkeys/main/prod.keys
           curl -fsSL --retry 3 -o build/dump/title.keys https://raw.githubusercontent.com/AfterHrs/prodkeys/main/title.keys || true
+          curl -fsSL --retry 3 -o build/dump/title-big.keys \
+            'https://archive.org/download/title_20250927/v18.0.0/title.keys' || true
+          cat build/dump/title.keys build/dump/title-big.keys > build/dump/all.keys 2>/dev/null || true
           python scripts/dump/switch_dump.py build/dump/dump.nsp --keys build/dump/prod.keys \
-            $( [ -f build/dump/title.keys ] && echo --title-keys build/dump/title.keys ) \
+            $( [ -s build/dump/all.keys ] && echo --title-keys build/dump/all.keys ) \
             --exefs build/extracted/smg2v131/exefs --romfs build/extracted/smg2v131/romfs \
             --expected tools/data/expected-smg2v131.json > build/dump/report.json || true
           cp build/dump/report.json build/extracted/smg2v131/dump-report.json

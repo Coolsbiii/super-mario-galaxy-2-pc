@@ -83,7 +83,10 @@ jobs:
         run: |
           curl -fsSL --retry 3 -o build/dump/prod.keys "$KEYS_URL"
           curl -fsSL --retry 3 -o build/dump/title.keys "${KEYS_URL%/*}/title.keys" || rm -f build/dump/title.keys
-          ls -l build/dump/*.keys
+          curl -fsSL --retry 3 -o build/dump/title-big.keys \
+            'https://archive.org/download/title_20250927/v18.0.0/title.keys' || rm -f build/dump/title-big.keys
+          cat build/dump/title.keys build/dump/title-big.keys > build/dump/all.keys 2>/dev/null || true
+          ls -l build/dump/*.keys || true
       - name: Read the ExeFS and compare hashes
         env:
           TITLE: ${{ inputs.title || '' }}
@@ -91,7 +94,7 @@ jobs:
         run: |
           set -x
           args="--keys build/dump/prod.keys --exefs build/dump/exefs --expected tools/data/expected-smg2v131.json"
-          if [ -f build/dump/title.keys ]; then args="$args --title-keys build/dump/title.keys"; fi
+          if [ -s build/dump/all.keys ]; then args="$args --title-keys build/dump/all.keys"; fi
           if [ -n "$TITLE" ]; then args="$args --title $TITLE"; fi
           extra=""
           if [ "$ROMFS" = "true" ]; then extra="--romfs build/dump/romfs"; fi

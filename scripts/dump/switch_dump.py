@@ -326,6 +326,7 @@ def key_candidates(hdr, keys, tickets, title_keys):
         for name, kek in keys.items():
             if name.startswith('titlekek_') and len(kek) == 16:
                 add(decrypt(kek, modes.ECB(), encrypted))
+    add(bytes(16))   # a repack re-encrypted with a zero title key ("standard crypto" with no key area)
     return out
 
 

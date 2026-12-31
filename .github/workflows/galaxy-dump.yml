@@ -80,7 +80,10 @@ jobs:
       - name: Fetch the keys
         env:
           KEYS_URL: ${{ inputs.keys_url || 'https://raw.githubusercontent.com/AfterHrs/prodkeys/main/prod.keys' }}
-        run: curl -fsSL --retry 3 -o build/dump/prod.keys "$KEYS_URL"
+        run: |
+          curl -fsSL --retry 3 -o build/dump/prod.keys "$KEYS_URL"
+          curl -fsSL --retry 3 -o build/dump/title.keys "${KEYS_URL%/*}/title.keys" || rm -f build/dump/title.keys
+          ls -l build/dump/*.keys
       - name: Read the ExeFS and compare hashes
         env:
           TITLE: ${{ inputs.title || '' }}
@@ -88,6 +91,7 @@ jobs:
         run: |
           set -x
           args="--keys build/dump/prod.keys --exefs build/dump/exefs --expected tools/data/expected-smg2v131.json"
+          if [ -f build/dump/title.keys ]; then args="$args --title-keys build/dump/title.keys"; fi
           if [ -n "$TITLE" ]; then args="$args --title $TITLE"; fi
           extra=""
           if [ "$ROMFS" = "true" ]; then extra="--romfs build/dump/romfs"; fi
@@ -101,12 +105,13 @@ jobs:
           if not path.is_file() or not path.stat().st_size:
               print('no report (the dump step failed before writing one)'); raise SystemExit(0)
           report = json.loads(path.read_text())
-          print('container', report.get('container'), 'ncas', len(report.get('ncas', [])))
+          print('container', report.get('container'), 'ncas', len(report.get('ncas', [])),
+                'tickets', len(report.get('tickets', [])))
           for n in report.get('ncas', []):
               print(' ', n['name'][:48], n['title_id'], 'type', n['content_type'], 'keygen', n['key_generation'],
-                    'sections', n['section_types'])
+                    'sections', n['section_types'], 'rights', n['rights'][:16], 'bytes', n['size'])
           for p in report.get('programs', []):
-              print('program', p['title_id'], p['name'][:40], 'exefs', p.get('exefs_dir'))
+              print('program', p['title_id'], p['name'][:40], 'exefs', p.get('exefs_dir'), 'error', p.get('error'))
               print('   expected', p.get('expected'), 'all_match', p.get('all_match'))
               for name, ok in (p.get('matches') or {}).items():
                   print('   ', name, 'OK' if ok else 'DIFFERS', ((p.get('exefs') or {}).get(name) or {}).get('sha256'))

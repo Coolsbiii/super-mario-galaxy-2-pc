@@ -151,7 +151,8 @@ def nca_inventory(f, entries, keys):
         hdr = read_nca_header(f, offset, length, keys)
         records.append(dict(name=name, offset=offset, size=length, content_type=hdr[0x205],
                             title_id=f'{struct.unpack_from("<Q", hdr, 0x210)[0]:016X}',
-                            key_generation=hdr[0x206], section_types=[hdr[0x400 + 512 * i + 2] for i in range(4)],
+                            key_generation=hdr[0x206], rights=hdr[0x230:0x240].hex(),
+                            section_types=[hdr[0x400 + 512 * i + 2] for i in range(4)],
                             header=hdr))
     return records
 
@@ -294,10 +295,36 @@ def extract_romfs(section, out_dir):
     return dict(levels=counts, size=levels[5][1], sha256=digest.hexdigest(), files=len(files))
 
 
+def key_candidates(hdr, keys, tickets, title_keys):
+    """Candidate title keys for one NCA, best first.
+
+    First the key its own header names: its key area (not rights-managed) or the common ticket of its rights id.
+    Then title.keys' entry for that rights id (a personalized-ticket dump keeps it there, already decrypted).
+    Last every common ticket key under every titlekek the keys file has: a repack can hold its ticket under
+    another rights id, and the section's own hash is the judge of which candidate is right.
+    """
+    out = []
+    try:
+        out.append(nca_ctr_key(hdr, keys, tickets))
+    except SystemExit:
+        pass
+    rights = hdr[0x230:0x240]
+    if rights in title_keys and title_keys[rights] not in out:
+        out.append(title_keys[rights])
+    for encrypted in tickets.values():
+        for name, kek in keys.items():
+            if name.startswith('titlekek_') and len(kek) == 16:
+                k = decrypt(kek, modes.ECB(), encrypted)
+                if k not in out:
+                    out.append(k)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('dump', type=Path, help='an NSP or XCI file')
     ap.add_argument('--keys', type=Path, required=True, help='prod.keys of the dumping console')
+    ap.add_argument('--title-keys', type=Path, help='title.keys of the same console, for personalized tickets')
     ap.add_argument('--title', help='title id of the Program NCA to read (default: every one)')
     ap.add_argument('--exefs', type=Path, help='write the ExeFS here (one folder per Program NCA when there are several)')
     ap.add_argument('--romfs', type=Path, help='write romfs.bin and index.json into this folder')
@@ -305,36 +332,68 @@ def main():
     args = ap.parse_args()
 
     keys = load_keys(args.keys)
+    title_keys = load_keys(args.title_keys) if args.title_keys else {}
     size = args.dump.stat().st_size
     report = dict(source=args.dump.name, size=size, programs=[])
     expected = json.loads(args.expected.read_text()) if args.expected else None
+    errors = []
     with args.dump.open('rb') as f:
         report['container'], entries = container_entries(f, size)
+        report['entries'] = [dict(name=n, offset=o, size=s) for n, o, s in entries]
         tickets = common_tickets(f, entries)
-        records = nca_inventory(f, entries, keys)
+        report['tickets'] = sorted(rights.hex() for rights in tickets)
+        try:
+            records = nca_inventory(f, entries, keys)
+        except SystemExit as e:   # a report with the container listing is worth more than the failure alone
+            records = []
+            report['nca_error'] = str(e).removeprefix('switch_dump: ')
         report['ncas'] = [{k: v for k, v in r.items() if k != 'header'} for r in records]
-        chosen = program_ncas(records, args.title)
+        try:
+            chosen = program_ncas(records, args.title)
+        except SystemExit as e:
+            chosen = []
+            errors.append(str(e).removeprefix('switch_dump: '))
         single = len(chosen) == 1
         for n, record in enumerate(chosen):
             hdr = record['header']
-            ctr_key = nca_ctr_key(hdr, keys, tickets)
             entry = {k: v for k, v in record.items() if k != 'header'}
-            if args.exefs:
-                out_dir = args.exefs if single else args.exefs.parent / f'{args.exefs.name}-{record["title_id"]}-{n}'
-                for i in range(4):
-                    start, _ = struct.unpack_from('<II', hdr, 0x240 + 16 * i)
-                    if start and hdr[0x400 + 512 * i + 2] == 1:
-                        entry['exefs_dir'] = out_dir.as_posix()
-                        entry['exefs'] = extract_exefs(Section(f, record, hdr, ctr_key, i), out_dir)
+            try:
+                candidates = key_candidates(hdr, keys, tickets, title_keys)
+                if not candidates:
+                    raise SystemExit('no ticket key and no title key for this rights-managed NCA')
+                last = None
+                for ctr_key in candidates:
+                    try:
+                        if args.exefs:
+                            out_dir = args.exefs if single else \
+                                args.exefs.parent / f'{args.exefs.name}-{record["title_id"]}-{n}'
+                            for i in range(4):
+                                start, _ = struct.unpack_from('<II', hdr, 0x240 + 16 * i)
+                                if start and hdr[0x400 + 512 * i + 2] == 1:
+                                    entry['exefs_dir'] = out_dir.as_posix()
+                                    entry['exefs'] = extract_exefs(Section(f, record, hdr, ctr_key, i), out_dir)
+                                    break
+                        if args.romfs:
+                            out_dir = args.romfs if single else \
+                                args.romfs.with_name(f'{args.romfs.name}-{record["title_id"]}-{n}')
+                            for i in range(4):
+                                start, _ = struct.unpack_from('<II', hdr, 0x240 + 16 * i)
+                                if start and hdr[0x400 + 512 * i + 2] == 0:
+                                    entry['romfs_dir'] = out_dir.as_posix()
+                                    entry['romfs'] = extract_romfs(Section(f, record, hdr, ctr_key, i), out_dir)
+                                    break
+                        entry['key_candidates'] = len(candidates)
+                        last = None
                         break
-            if args.romfs:
-                out_dir = args.romfs if single else args.romfs.with_name(f'{args.romfs.name}-{record["title_id"]}-{n}')
-                for i in range(4):
-                    start, _ = struct.unpack_from('<II', hdr, 0x240 + 16 * i)
-                    if start and hdr[0x400 + 512 * i + 2] == 0:
-                        entry['romfs_dir'] = out_dir.as_posix()
-                        entry['romfs'] = extract_romfs(Section(f, record, hdr, ctr_key, i), out_dir)
-                        break
+                    except SystemExit as e:
+                        last = e
+                        entry.pop('exefs', None)
+                        entry.pop('romfs', None)
+                if last is not None:
+                    raise last
+            except SystemExit as e:
+                entry['error'] = str(e).removeprefix('switch_dump: ')
+                errors.append(f'{record["title_id"]}: {entry["error"]}')
             if expected and 'exefs' in entry:
                 entry['expected'] = expected.get('display_version')
                 entry['matches'] = {name: entry['exefs'].get(name, {}).get('sha256') == sha
@@ -342,6 +401,10 @@ def main():
                 entry['all_match'] = all(entry['matches'].values())
             report['programs'].append(entry)
     print(json.dumps(report, indent=2))
+    if errors:
+        print('switch_dump: ' + '; '.join(errors), file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == '__main__':

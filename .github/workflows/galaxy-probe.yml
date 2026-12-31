@@ -1,0 +1,34 @@
+name: Galaxy download probe
+
+# Measures how fast archive.org serves one member of the dump zip, without downloading it: headers, the redirect
+# chain, and the time a 4 MiB range takes. For picking the source the CI download uses.
+
+on:
+  push:
+    paths:
+      - '.github/workflows/galaxy-probe.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Headers
+        env:
+          URL: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D%2F%5B0100FD8022DAA000%5D%20%5Bv131072%5D%20%281G%2B1U%29.nsp'
+        run: |
+          curl -sSIL --max-time 60 "$URL" | sed -n '1,40p'
+      - name: Four mebibytes
+        env:
+          URL: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D%2F%5B0100FD8022DAA000%5D%20%5Bv131072%5D%20%281G%2B1U%29.nsp'
+        run: |
+          set +e
+          curl -sSL --max-time 300 -r 0-4194303 -o probe.bin -w 'code %{http_code} %{size_download} bytes in %{time_total} s = %{speed_download} B/s\n' "$URL"
+          ls -l probe.bin 2>/dev/null
+          head -c 16 probe.bin | xxd | head -2
+      - name: The archive.org item metadata
+        run: curl -sS --max-time 60 'https://archive.org/metadata/010099-c-022-b-96000-0100-fd-8022-daa-000' | head -c 1500

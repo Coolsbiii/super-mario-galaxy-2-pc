@@ -20,11 +20,13 @@ PERF = re.compile(r'perf: frame (\d+): interval avg ([\d.]+) ms max ([\d.]+) ms 
 MARK = re.compile(r'input: mark (\S+) at frame (\d+)')
 SCRIPT_DONE = re.compile(r'input: script (done|ended) at frame (\d+): (\d+) of (\d+) events landed')
 WAIT = re.compile(r'input: script frame \d+: wait (\S+ \S+) (held at ([\d.]+) ms|timed out)')
+FS_OPEN = re.compile(r'fs\s+([\d.]+) @([\d.]+) (\S+) (\S.*)$')
+STREAM = re.compile(r'Sound/Resource/Stream/(?!Ui_|Pv_)(\S+)\.bwav')   # the screen-marking streams an input recording waits on
 
 
 def summarise(log: str) -> dict:
     """The numbers a run is judged by, read out of its own log lines."""
-    marks, waits, perfs = [], [], []
+    marks, waits, perfs, opens, streams = [], [], [], [], []
     landed = None
     for line in log.splitlines():
         if m := MARK.search(line):
@@ -36,7 +38,11 @@ def summarise(log: str) -> dict:
         elif m := PERF.search(line):
             perfs.append(dict(frame=int(m.group(1)), avg_ms=float(m.group(2)), max_ms=float(m.group(3)),
                               fps=float(m.group(4))))
-    return dict(marks=marks, waits=waits, landed=landed, perfs=perfs)
+        elif m := FS_OPEN.search(line):
+            opens.append((float(m.group(1)), float(m.group(2)), m.group(3), m.group(4)))
+            if s := STREAM.search(m.group(4)):
+                streams.append((float(m.group(2)), s.group(1)))
+    return dict(marks=marks, waits=waits, landed=landed, perfs=perfs, opens=opens, streams=streams)
 
 
 def main():
@@ -57,7 +63,7 @@ def main():
         shutil.rmtree(args.profile)
     args.profile.mkdir(parents=True)
     env = dict(os.environ)
-    env.update(GALAXY_HEADLESS='1', GALAXY_VOLUME='0', GALAXY_STALL_DUMP='10', GALAXY_TRACE='perf',
+    env.update(GALAXY_HEADLESS='1', GALAXY_VOLUME='0', GALAXY_STALL_DUMP='10', GALAXY_TRACE='fs,perf',
                GALAXY_PROFILE_DIR=str(args.profile), GALAXY_INPUT_SCRIPT=str(args.script),
                GALAXY_SHOT_DIR=str(args.shots))
     if args.shot_frames:
@@ -92,8 +98,16 @@ def main():
             lines.append(f'  frame {p["frame"]}: {p["fps"]:.1f} fps, avg {p["avg_ms"]:.1f} ms, max {p["max_ms"]:.1f} ms')
     else:
         lines.append('perf: no perf windows logged (GALAXY_TRACE=perf)')
+    if got['streams']:
+        lines.append('streams: ' + ', '.join(f'@{ms / 1000:.1f}s {name}' for ms, name in got['streams'][:24]))
+    lines.append(f'file opens: {len(got["opens"])} (report.opens.txt)')
+    for wall_s, ms, kind, path in got['opens'][:40]:
+        lines.append(f'  open @{ms / 1000:.1f}s {kind} {path[:120]}')
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text('\n'.join(lines) + '\n')
+    # The screen-marking streams and the file opens, so the next script's `wait file` lines name real opens.
+    trace = args.report.with_name(args.report.stem + '.opens.txt')
+    trace.write_text(''.join(f'{wall_s:.3f} @{ms:.1f} {kind} {path}\n' for wall_s, ms, kind, path in got['opens']))
     print('\n'.join(lines))
     return 0 if proc.returncode == 0 else proc.returncode
 

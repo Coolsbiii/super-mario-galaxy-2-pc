@@ -86,6 +86,11 @@ jobs:
           curl -fsSL --retry 3 -o build/dump/title-big.keys \
             'https://archive.org/download/title_20250927/v18.0.0/title.keys' || rm -f build/dump/title-big.keys
           cat build/dump/title.keys build/dump/title-big.keys > build/dump/all.keys 2>/dev/null || true
+          # A December 2026 library dump carries the 22.1.0 firmware's title.keys: pull just that member out of it.
+          python scripts/dump/fetch_zip_member.py \
+            'https://archive.org/download/edenstorage_202612/miscellaneous.zip' title.keys \
+            build/dump/title-fw.keys --connections 8 || true
+          cat build/dump/title.keys build/dump/title-big.keys build/dump/title-fw.keys > build/dump/all.keys 2>/dev/null || true
           ls -l build/dump/*.keys || true
       - name: Read the ExeFS and compare hashes
         env:

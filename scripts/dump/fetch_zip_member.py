@@ -109,6 +109,7 @@ def main() -> int:
     ap.add_argument('out')
     ap.add_argument('--connections', type=int, default=12)
     ap.add_argument('--chunk', type=int, default=8 << 20)
+    ap.add_argument('--list', action='store_true', help='print the members and stop')
     args = ap.parse_args()
 
     size, final, ranged = probe(args.url)
@@ -118,10 +119,15 @@ def main() -> int:
     entries = central_directory(args.url, size)
     for e in entries.values():
         print(f'  {e["usize"]:>12} bytes  method {e["method"]}  {e["name"]}', flush=True)
+    if args.list:
+        return 0
     matches = [e for e in entries.values() if args.member.lower() in e['name'].lower()]
-    if len(matches) != 1:
-        raise SystemExit(f'fetch_zip_member: {len(matches)} members match {args.member!r}; say which one')
-    entry = matches[0]
+    if not matches:
+        raise SystemExit(f'fetch_zip_member: no member matches {args.member!r}')
+    entry = max(matches, key=lambda e: e['usize'])   # a bigger keys file or dump is the one worth having
+    if len(matches) > 1:
+        print(f'fetch_zip_member: {len(matches)} members match {args.member!r}; taking the largest: {entry["name"]}',
+              flush=True)
     if entry['method'] != 0:
         raise SystemExit(f'fetch_zip_member: {entry["name"]} is deflated (method {entry["method"]}); stored only')
     want = entry['usize']

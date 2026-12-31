@@ -10,6 +10,7 @@ on:
     paths:
       - '.github/workflows/galaxy-ci.yml'
       - 'scripts/ci/**'
+      - 'scripts/dump/**'
       - 'scripts/playtest/**'
       - 'runtime/**'
       - 'recomp/**'

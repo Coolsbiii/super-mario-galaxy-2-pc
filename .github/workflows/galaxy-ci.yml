@@ -29,7 +29,8 @@ permissions:
   contents: write   # the playtest release
 
 env:
-  NSP_URL: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D%2F%5B0100FD8022DAA000%5D%20%5Bv131072%5D%20%281G%2B1U%29.nsp'
+  ZIP_URL: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip'
+  MEMBER: '0100FD8022DAA000'
 
 jobs:
   build:
@@ -74,7 +75,7 @@ jobs:
         if: steps.dump.outputs.cache-hit != 'true'
         run: |
           mkdir -p build/dump build/extracted/smg2v131
-          python scripts/dump/fetch_parallel.py "$NSP_URL" build/dump/dump.nsp --connections 12 --size 3044835806
+          python scripts/dump/fetch_zip_member.py "$ZIP_URL" "$MEMBER" build/dump/dump.nsp --connections 12
           curl -fsSL --retry 3 -o build/dump/prod.keys https://raw.githubusercontent.com/AfterHrs/prodkeys/main/prod.keys
           python scripts/dump/switch_dump.py build/dump/dump.nsp --keys build/dump/prod.keys \
             --exefs build/extracted/smg2v131/exefs --romfs build/extracted/smg2v131/romfs \

@@ -12,9 +12,13 @@ on:
   workflow_dispatch:
     inputs:
       nsp_url:
-        description: 'https:// address of the NSP (or a zip member of it) to read'
+        description: 'the zip (or a plain NSP) to read the member out of; Range is used when the server takes it'
         required: true
-        default: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D%2F%5B0100FD8022DAA000%5D%20%5Bv131072%5D%20%281G%2B1U%29.nsp'
+        default: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip'
+      member:
+        description: 'substring of the zip member to pull out (ignored when the url is a plain NSP)'
+        required: false
+        default: '0100FD8022DAA000'
       nsp_bytes:
         description: 'exact size of that file in bytes (0 to skip the check)'
         required: false
@@ -57,10 +61,11 @@ jobs:
           swap-storage: true
       - name: Fetch the NSP
         env:
-          NSP_URL: ${{ inputs.nsp_url || 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D%2F%5B0100FD8022DAA000%5D%20%5Bv131072%5D%20%281G%2B1U%29.nsp' }}
+          NSP_URL: ${{ inputs.nsp_url || 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip' }}
+          MEMBER: ${{ inputs.member || '0100FD8022DAA000' }}
         run: |
           mkdir -p build/dump
-          python scripts/dump/fetch_parallel.py "$NSP_URL" build/dump/dump.nsp --connections 12 --size "${{ inputs.nsp_bytes || '3044835806' }}"
+          python scripts/dump/fetch_zip_member.py "$NSP_URL" "$MEMBER" build/dump/dump.nsp --connections 12
           stat -c '%s bytes' build/dump/dump.nsp
       - name: Check the size
         env:

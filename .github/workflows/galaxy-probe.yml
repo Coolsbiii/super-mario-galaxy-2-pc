@@ -1,7 +1,7 @@
-name: Galaxy download probe
+name: Galaxy key probe
 
-# Measures how fast archive.org serves the dump, without downloading it: the zip member (served by view_archive.php,
-# which ignores Range) and the zip itself (a plain file, which should take Range). Picks the way the CI fetches.
+# Looks for the SMG2 title key in the firmware 22.1.0 title.keys inside a December 2026 library dump: lists the zip
+# members that name keys, pulls the largest one with ranged requests, and greps it for the title's rights id.
 
 on:
   push:
@@ -15,35 +15,26 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      - name: The zip itself
-        env:
-          ZIP: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip'
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Members that name keys
         run: |
           set +e
-          echo "--- headers"
-          curl -sSIL --max-time 60 "$ZIP" | grep -Ei '^(HTTP|location|content-length|accept-ranges|content-range|content-type)'
-          echo "--- 4 MiB range at 1 GiB"
-          curl -sSL --max-time 240 -r 1073741824-1077936127 -o a.bin \
-            -w 'code %{http_code} %{size_download} bytes in %{time_total} s = %{speed_download} B/s\n' "$ZIP"
-          echo "--- tail 64 KiB (central directory)"
-          curl -sSL --max-time 120 -r -65536 -o tail.bin \
-            -w 'code %{http_code} %{size_download} bytes in %{time_total} s = %{speed_download} B/s\n' "$ZIP"
-          ls -l tail.bin
-          head -c 4 tail.bin | xxd
-      - name: Four connections at once, 4 MiB each
-        env:
-          ZIP: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip'
+          python scripts/dump/fetch_zip_member.py \
+            'https://archive.org/download/edenstorage_202612/miscellaneous.zip' title.keys build/probe.keys --list \
+            | grep -i -E 'key|firmware' | head -40
+          echo "list exit $?"
+      - name: Pull the largest title.keys and look for the title
         run: |
           set +e
-          start=$(date +%s.%N)
-          for i in 0 1 2 3; do
-            off=$((i * 268435456))
-            end=$((off + 4194303))
-            curl -sSL --max-time 240 -r $off-$end -o "p$i.bin" "$ZIP" &
-          done
-          wait
-          end_t=$(date +%s.%N)
-          total=$(cat p0.bin p1.bin p2.bin p3.bin 2>/dev/null | wc -c)
-          echo "4 parallel 4 MiB ranges: $total bytes in $(echo "$end_t - $start" | bc) s"
+          python scripts/dump/fetch_zip_member.py \
+            'https://archive.org/download/edenstorage_202612/miscellaneous.zip' title.keys build/probe.keys \
+            --connections 8 2>&1 | tail -6
+          ls -l build/probe.keys
+          wc -l build/probe.keys
+          grep -i -c . build/probe.keys
+          grep -i '0100fd8022daa' build/probe.keys || echo 'rights id not found in this set'

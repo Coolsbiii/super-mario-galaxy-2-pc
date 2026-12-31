@@ -30,7 +30,7 @@ permissions:
 
 env:
   ZIP_URL: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip'
-  MEMBER: '0100FD8022DAA000'
+  MEMBER: '0100FD8022DAA000] [v131072'
 
 jobs:
   build:

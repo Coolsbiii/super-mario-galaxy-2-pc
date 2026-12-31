@@ -1,7 +1,7 @@
 name: Galaxy download probe
 
-# Measures how fast archive.org serves one member of the dump zip, without downloading it: headers, the redirect
-# chain, and the time a 4 MiB range takes. For picking the source the CI download uses.
+# Measures how fast archive.org serves the dump, without downloading it: the zip member (served by view_archive.php,
+# which ignores Range) and the zip itself (a plain file, which should take Range). Picks the way the CI fetches.
 
 on:
   push:
@@ -17,18 +17,33 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - name: Headers
+      - name: The zip itself
         env:
-          URL: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D%2F%5B0100FD8022DAA000%5D%20%5Bv131072%5D%20%281G%2B1U%29.nsp'
-        run: |
-          curl -sSIL --max-time 60 "$URL" | sed -n '1,40p'
-      - name: Four mebibytes
-        env:
-          URL: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D%2F%5B0100FD8022DAA000%5D%20%5Bv131072%5D%20%281G%2B1U%29.nsp'
+          ZIP: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip'
         run: |
           set +e
-          curl -sSL --max-time 300 -r 0-4194303 -o probe.bin -w 'code %{http_code} %{size_download} bytes in %{time_total} s = %{speed_download} B/s\n' "$URL"
-          ls -l probe.bin 2>/dev/null
-          head -c 16 probe.bin | xxd | head -2
-      - name: The archive.org item metadata
-        run: curl -sS --max-time 60 'https://archive.org/metadata/010099-c-022-b-96000-0100-fd-8022-daa-000' | head -c 1500
+          echo "--- headers"
+          curl -sSIL --max-time 60 "$ZIP" | grep -Ei '^(HTTP|location|content-length|accept-ranges|content-range|content-type)'
+          echo "--- 4 MiB range at 1 GiB"
+          curl -sSL --max-time 240 -r 1073741824-1077936127 -o a.bin \
+            -w 'code %{http_code} %{size_download} bytes in %{time_total} s = %{speed_download} B/s\n' "$ZIP"
+          echo "--- tail 64 KiB (central directory)"
+          curl -sSL --max-time 120 -r -65536 -o tail.bin \
+            -w 'code %{http_code} %{size_download} bytes in %{time_total} s = %{speed_download} B/s\n' "$ZIP"
+          ls -l tail.bin
+          head -c 4 tail.bin | xxd
+      - name: Four connections at once, 4 MiB each
+        env:
+          ZIP: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip'
+        run: |
+          set +e
+          start=$(date +%s.%N)
+          for i in 0 1 2 3; do
+            off=$((i * 268435456))
+            end=$((off + 4194303))
+            curl -sSL --max-time 240 -r $off-$end -o "p$i.bin" "$ZIP" &
+          done
+          wait
+          end_t=$(date +%s.%N)
+          total=$(cat p0.bin p1.bin p2.bin p3.bin 2>/dev/null | wc -c)
+          echo "4 parallel 4 MiB ranges: $total bytes in $(echo "$end_t - $start" | bc) s"

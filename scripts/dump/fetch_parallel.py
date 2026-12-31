@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Download one https file over several ranged connections at once.
+"""Download one https file, over several ranged connections at once when the server takes Range.
 
-archive.org serves a big file to one connection at a slow rate; a few ranged GETs at once go faster and each chunk is
-retried on its own, so a dropped connection costs one chunk instead of the whole file. The file is written in place
-at each chunk's offset, and a finished file whose size is right is left alone (so a rerun only fetches what is missing).
+archive.org serves a big file to one connection at a slow rate, so a few ranged GETs at once go faster and a dropped
+connection costs one chunk instead of the file. A server that ignores Range (archive.org's zip-member endpoint answers
+200 with the whole file) is read in one stream instead, never written at wrong offsets: each ranged answer is checked
+for its Content-Range before a byte lands. A finished file whose size is right is left alone.
 
     python scripts/dump/fetch_parallel.py <url> <out file> [--connections 8] [--chunk 8MiB] [--size N]
 
-Standard library only. Never follows a redirect to another host silently: it prints the final URL.
+Standard library only.
 """
 import argparse
 import os
@@ -22,25 +23,36 @@ TRIES = 6
 UA = 'galaxy2-pc-dump-fetch/1'
 
 
-def head_size(url: str) -> tuple[int, str]:
-    """(size, final url) from a one-byte range request; 0 when the server does not say."""
+class NoRange(Exception):
+    """The server answered a ranged request with the whole file."""
+
+
+def probe(url: str) -> tuple[int, str, bool]:
+    """(size, final url, range supported) from a one-byte range request."""
     req = urllib.request.Request(url, headers={'User-Agent': UA, 'Range': 'bytes=0-0'})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-        cr = r.headers.get('Content-Range')            # bytes 0-0/3044835806
-        total = int(cr.rsplit('/', 1)[1]) if cr and '/' in cr and cr.rsplit('/', 1)[1].isdigit() else 0
+        cr = r.headers.get('Content-Range', '')          # "bytes 0-0/3044835806"
+        total = 0
+        if r.status == 206 and cr.endswith(cr.rsplit('/', 1)[-1]) and '/' in cr:
+            tail = cr.rsplit('/', 1)[1]
+            total = int(tail) if tail.isdigit() else 0
         if not total:
             total = int(r.headers.get('Content-Length') or 0)
-        return total, r.geturl()
+        return total, r.geturl(), r.status == 206 and '/' in cr
 
 
 def fetch_chunk(url: str, out: str, start: int, end: int) -> None:
-    """Write bytes [start, end] to out at their offset; retries the whole chunk on any error."""
+    """Write bytes [start, end] to out at their offset; retries the chunk on any error."""
+    want = end - start + 1
     for attempt in range(1, TRIES + 1):
         try:
             req = urllib.request.Request(url, headers={'User-Agent': UA, 'Range': f'bytes={start}-{end}'})
             with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-                if r.status not in (200, 206):
-                    raise OSError(f'HTTP {r.status}')
+                if r.status != 206:
+                    raise NoRange(f'HTTP {r.status} for bytes={start}-{end}')
+                cr = r.headers.get('Content-Range', '')
+                if not cr.startswith(f'bytes {start}-'):
+                    raise OSError(f'Content-Range {cr!r} does not start at {start}')
                 got = 0
                 fd = os.open(out, os.O_WRONLY)
                 try:
@@ -52,14 +64,35 @@ def fetch_chunk(url: str, out: str, start: int, end: int) -> None:
                         got += len(block)
                 finally:
                     os.close(fd)
-            if got != end - start + 1:
-                raise OSError(f'short chunk: {got} of {end - start + 1}')
+            if got != want:
+                raise OSError(f'short chunk: {got} of {want}')
             return
+        except NoRange:
+            raise
         except Exception as e:                        # noqa: BLE001 - any failure retries the chunk
             if attempt == TRIES:
                 raise
             print(f'chunk {start}: {e}; retry {attempt}/{TRIES - 1}', flush=True)
             time.sleep(min(30, 2 ** attempt))
+
+
+def stream(url: str, out: str, size: int) -> None:
+    """One connection, no Range: write the body as it comes and check the size."""
+    req = urllib.request.Request(url, headers={'User-Agent': UA})
+    t0 = time.monotonic()
+    got = 0
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as r, open(out, 'wb') as f:
+        while True:
+            block = r.read(1 << 20)
+            if not block:
+                break
+            f.write(block)
+            got += len(block)
+            if got % (256 << 20) < (1 << 20):
+                dt = time.monotonic() - t0
+                print(f'{got / 1e6:.0f} of {size / 1e6:.0f} MB, {got / dt / 1e6:.2f} MB/s', flush=True)
+    if got != size:
+        raise SystemExit(f'fetch_parallel: streamed {got} bytes, wanted {size}')
 
 
 def main() -> int:
@@ -71,20 +104,24 @@ def main() -> int:
     ap.add_argument('--size', type=int, default=0, help='expected size; overrides what the server reports')
     args = ap.parse_args()
 
-    size, final = head_size(args.url)
+    size, final, ranged = probe(args.url)
     if args.size:
         size = args.size
     if not size:
         print('fetch_parallel: the server did not report a size; pass --size', file=sys.stderr)
         return 2
-    print(f'total {size} bytes, final url {final}', flush=True)
+    print(f'total {size} bytes, final url {final}, range {"yes" if ranged else "no"}', flush=True)
     if os.path.exists(args.out) and os.path.getsize(args.out) == size:
         print(f'{args.out} is already {size} bytes; nothing to do', flush=True)
         return 0
+    if not ranged:
+        stream(args.url, args.out, size)
+        print(f'fetched {size} bytes in one stream', flush=True)
+        return 0
+
     fd = os.open(args.out, os.O_RDWR | os.O_CREAT, 0o644)
     os.ftruncate(fd, size)
     os.close(fd)
-
     work: queue.Queue = queue.Queue()
     for start in range(0, size, args.chunk):
         work.put((start, min(start + args.chunk, size) - 1))

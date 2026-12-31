@@ -1,34 +1,35 @@
-name: Galaxy CI (build the game from the dump and boot it headless)
+name: Galaxy CI (build the game from the dump, boot it headless, run the play test)
 
-# Everything the release build does, from a dump downloaded in CI onto a runner: the pinned toolchain, the lifter,
-# the compile and link, then a headless run that has to reach the title screen. The dump itself never enters git:
-# it is read straight out of the NSP by scripts/dump/switch_dump.py and cached between runs by content identity.
+# Everything the release build does, from a dump downloaded onto a runner: the pinned toolchain, the lifter, the
+# compile and link, then a headless run that has to reach the title screen and follow the input script. The dump
+# itself never enters git: it is read straight out of the NSP by scripts/dump/switch_dump.py and cached between runs.
+# The built exe is cached by the hash of the sources it came from, so changing only the play test costs a run.
 
 on:
   push:
     paths:
       - '.github/workflows/galaxy-ci.yml'
       - 'scripts/ci/**'
+      - 'scripts/playtest/**'
       - 'runtime/**'
       - 'recomp/**'
       - 'tools/**'
   workflow_dispatch:
     inputs:
-      nsp_url:
-        description: 'NSP to build from (a zip member of the archive.org item by default)'
-        required: false
-        default: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D%2F%5B0100FD8022DAA000%5D%20%5Bv131072%5D%20%281G%2B1U%29.nsp'
-      title:
-        description: 'title id of the Program NCA to build (empty: the only one)'
-        required: false
-        default: ''
       seconds:
         description: 'headless run length in seconds of game time'
         required: false
-        default: '40'
+        default: '90'
+      shot_frames:
+        description: 'presented frames to photograph, comma separated'
+        required: false
+        default: '60,300,900,1800,2700,3600,4500,5400'
 
 permissions:
-  contents: read
+  contents: write   # the playtest release
+
+env:
+  NSP_URL: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D%2F%5B0100FD8022DAA000%5D%20%5Bv131072%5D%20%281G%2B1U%29.nsp'
 
 jobs:
   build:
@@ -71,67 +72,135 @@ jobs:
           key: dump-smg2v131-extracted-2
       - name: Fetch and extract the dump
         if: steps.dump.outputs.cache-hit != 'true'
-        env:
-          NSP_URL: ${{ inputs.nsp_url || 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D%2F%5B0100FD8022DAA000%5D%20%5Bv131072%5D%20%281G%2B1U%29.nsp' }}
-          TITLE: ${{ inputs.title || '' }}
         run: |
           mkdir -p build/dump build/extracted/smg2v131
           python scripts/dump/fetch_parallel.py "$NSP_URL" build/dump/dump.nsp --connections 12 --size 3044835806
           curl -fsSL --retry 3 -o build/dump/prod.keys https://raw.githubusercontent.com/AfterHrs/prodkeys/main/prod.keys
-          args="--keys build/dump/prod.keys --exefs build/extracted/smg2v131/exefs --romfs build/extracted/smg2v131/romfs --expected tools/data/expected-smg2v131.json"
-          if [ -n "$TITLE" ]; then args="$args --title $TITLE"; fi
-          python scripts/dump/switch_dump.py build/dump/dump.nsp $args > build/dump/report.json
+          python scripts/dump/switch_dump.py build/dump/dump.nsp --keys build/dump/prod.keys \
+            --exefs build/extracted/smg2v131/exefs --romfs build/extracted/smg2v131/romfs \
+            --expected tools/data/expected-smg2v131.json > build/dump/report.json
+          cp build/dump/report.json build/extracted/smg2v131/dump-report.json
           rm -f build/dump/dump.nsp build/dump/prod.keys
       - name: Check the dump is the pinned version
         run: |
           python - <<'PY'
-          import json, pathlib, sys
-          reports = sorted(pathlib.Path('build/extracted/smg2v131').glob('*'))
-          print('extracted:', [p.name for p in reports])
-          index = pathlib.Path('build/extracted/smg2v131/romfs/index.json')
+          import hashlib, json, pathlib, sys
+          root = pathlib.Path('build/extracted/smg2v131')
+          print('extracted:', sorted(p.name for p in root.iterdir()))
+          index = root / 'romfs/index.json'
           if not index.is_file():
               sys.exit('no romfs/index.json: the dump was not extracted')
           manifest = json.loads(index.read_text())
           print('romfs', manifest['romfs_size'], 'bytes,', len(manifest['files']), 'files')
-          names = {p.name for p in pathlib.Path('build/extracted/smg2v131/exefs').iterdir()}
-          print('exefs:', sorted(names))
           expected = json.loads(pathlib.Path('tools/data/expected-smg2v131.json').read_text())
-          import hashlib
+          bad = []
           for name, sha in expected['exefs_sha256'].items():
-              got = hashlib.sha256(pathlib.Path('build/extracted/smg2v131/exefs', name).read_bytes()).hexdigest()
+              p = root / 'exefs' / name
+              got = hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else 'missing'
               print(f'  {name}: {"OK" if got == sha else "DIFFERS " + got}')
+              bad += [] if got == sha else [name]
           print('romfs file count expected', expected['romfs_file_count'], 'got', len(manifest['files']))
+          if bad:
+              sys.exit(f'ExeFS differs from the pinned 1.3.1: {bad}')
           PY
+      - name: Cache the built game
+        id: exe
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/smg2v131/galaxy
+            build/smg2v131/romfs-index.bin
+            build/smg2v131/modules.c
+          key: smg2v131-exe-${{ hashFiles('runtime/**', 'recomp/**', 'tools/build_game.py', 'tools/romfs_index.py', 'tools/data/expected-smg2v131.json', 'scripts/dump/switch_dump.py') }}
       - name: Lift the game to C
+        if: steps.exe.outputs.cache-hit != 'true'
         run: |
           python recomp/gen.py --exefs build/extracted/smg2v131/exefs --out generated/smg2v131 \
             --modules main,subsdk2,sdk --patches recomp/patches-smg2v131.txt
       - name: Compile and link
+        if: steps.exe.outputs.cache-hit != 'true'
         run: |
           python tools/build_game.py --version smg2v131 \
             --toolchain build/ci-toolchain/llvm --sysroot build/ci-toolchain/llvm/sysroot \
             --deps build/ci-toolchain/runtime/deps \
             --exefs build/extracted/smg2v131/exefs --romfs build/extracted/smg2v131/romfs \
             --jobs 4
-      - name: Boot headless and photograph the title
+      - name: Put SDL3 beside the game
+        run: cp build/ci-toolchain/llvm/sysroot/usr/lib/x86_64-linux-gnu/libSDL3.so.0 build/smg2v131/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: galaxy-exe
+          path: |
+            build/smg2v131/galaxy
+            build/smg2v131/romfs-index.bin
+            build/smg2v131/libSDL3.so.0
+          if-no-files-found: error
+
+  playtest:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+      - name: Install the runner's packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools xvfb
+      - uses: actions/cache/restore@v4
+        with:
+          path: build/extracted/smg2v131
+          key: dump-smg2v131-extracted-2
+      - uses: actions/download-artifact@v4
+        with:
+          name: galaxy-exe
+          path: build/smg2v131
+      - name: Boot headless with the input script and photograph it
+        env:
+          SECONDS_GAME: ${{ inputs.seconds || '90' }}
+          SHOT_FRAMES: ${{ inputs.shot_frames || '60,300,900,1800,2700,3600,4500,5400' }}
         run: |
           set +e
-          mkdir -p build/playtest/shots
-          cp build/ci-toolchain/llvm/sysroot/usr/lib/x86_64-linux-gnu/libSDL3.so.0 build/smg2v131/
           export GALAXY_VULKAN_DRIVER=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          mkdir -p build/playtest/shots build/smg2v131/logs
           python scripts/playtest/run_playtest.py --exe build/smg2v131/galaxy \
-            --script scripts/playtest/title.txt --seconds "${{ inputs.seconds || '90' }}" \
+            --script scripts/playtest/title.txt --seconds "$SECONDS_GAME" \
             --shots build/playtest/shots --report build/playtest/report.txt \
-            --profile build/profile-ci --shot-frames 60,300,900,1800,2700,3600,4500,5400
+            --profile build/profile-ci --shot-frames "$SHOT_FRAMES"
           echo "exit $?"
-          tail -n 60 build/playtest/report.log
-          tail -n 120 build/smg2v131/logs/galaxy.log 2>/dev/null || true
+          cat build/playtest/report.txt
+          tail -n 150 build/playtest/report.log
           exit 0
+      - name: Publish the shots and the report to the playtest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          gh release view playtest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create playtest --repo "$GITHUB_REPOSITORY" --title "Galaxy 2 PC play test" \
+              --notes "Headless runs of the port from the CI dump: report.txt and the shots of each frame asked for." \
+              --prerelease
+          artifacts=""
+          for f in build/playtest/report.txt build/playtest/shots/*.png build/playtest/report.log; do
+            [ -f "$f" ] && artifacts="$artifacts $f"
+          done
+          [ -n "$artifacts" ] && gh release upload playtest $artifacts --repo "$GITHUB_REPOSITORY" --clobber || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: galaxy-ci-logs
+          name: galaxy-playtest
           path: |
             build/playtest/
-            build/smg2v131/logs/
           if-no-files-found: ignore

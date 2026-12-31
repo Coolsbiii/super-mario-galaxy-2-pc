@@ -24,9 +24,9 @@ on:
         required: false
         default: 'https://raw.githubusercontent.com/AfterHrs/prodkeys/main/prod.keys'
       title:
-        description: 'title id of the Program NCA to read'
+        description: 'title id of the Program NCA to read (empty: every one)'
         required: false
-        default: '0100FD8022DAA000'
+        default: ''
       romfs:
         description: 'also extract the IVFC RomFS (2.7 GB, slow)'
         required: false
@@ -78,16 +78,15 @@ jobs:
         run: curl -fsSL --retry 3 -o build/dump/prod.keys "$KEYS_URL"
       - name: Read the ExeFS and compare hashes
         env:
-          TITLE: ${{ inputs.title || '0100FD8022DAA000' }}
+          TITLE: ${{ inputs.title || '' }}
           ROMFS: ${{ inputs.romfs || 'false' }}
         run: |
           set -x
           args="--keys build/dump/prod.keys --exefs build/dump/exefs --expected tools/data/expected-smg2v131.json"
           if [ -n "$TITLE" ]; then args="$args --title $TITLE"; fi
           extra=""
-          if [ "$ROMFS" = "true" ]; then extra="--romfs build/dump/romfs.bin"; fi
+          if [ "$ROMFS" = "true" ]; then extra="--romfs build/dump/romfs"; fi
           python scripts/dump/switch_dump.py build/dump/dump.nsp $args $extra > build/dump/report.json
-          head -c 4000 build/dump/report.json
       - name: Summarise
         if: always()
         run: |
@@ -95,16 +94,19 @@ jobs:
           import json, pathlib
           path = pathlib.Path('build/dump/report.json')
           if not path.is_file() or not path.stat().st_size:
-              print('no report'); raise SystemExit(0)
+              print('no report (the dump step failed before writing one)'); raise SystemExit(0)
           report = json.loads(path.read_text())
           print('container', report.get('container'), 'ncas', len(report.get('ncas', [])))
           for n in report.get('ncas', []):
-              print(' ', n['name'], n['title_id'], 'type', n['content_type'], 'keygen', n['key_generation'])
-          print('expected', report.get('expected'), 'all_match', report.get('all_match'))
-          for name, ok in (report.get('matches') or {}).items():
-              print(' ', name, 'OK' if ok else 'DIFFERS', (report.get('exefs', {}).get(name) or {}).get('sha256'))
-          if 'romfs' in report:
-              print('romfs', report['romfs'])
+              print(' ', n['name'][:48], n['title_id'], 'type', n['content_type'], 'keygen', n['key_generation'],
+                    'sections', n['section_types'])
+          for p in report.get('programs', []):
+              print('program', p['title_id'], p['name'][:40], 'exefs', p.get('exefs_dir'))
+              print('   expected', p.get('expected'), 'all_match', p.get('all_match'))
+              for name, ok in (p.get('matches') or {}).items():
+                  print('   ', name, 'OK' if ok else 'DIFFERS', ((p.get('exefs') or {}).get(name) or {}).get('sha256'))
+              if 'romfs' in p:
+                  print('    romfs', p['romfs'])
           PY
       - uses: actions/upload-artifact@v4
         if: always()

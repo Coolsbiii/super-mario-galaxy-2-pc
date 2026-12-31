@@ -156,15 +156,17 @@ def nca_inventory(f, entries, keys):
     return records
 
 
-def pick_program(records, title):
-    """The Program NCA of one title id (a base game or an update NSP); fail closed on 0 or several."""
+def program_ncas(records, title):
+    """Every Program NCA of one title id (a base game, or an update that keeps the base title id).
+
+    An update NSP's Program NCA can carry the base title id, so a container may hold two: the base and the update.
+    Naming one title is a filter; leaving it out keeps them all, and each one is reported and extracted on its own.
+    """
     programs = [r for r in records if r['content_type'] == 0]
     if title:
-        chosen = [r for r in programs if r['title_id'].upper() == title.upper()]
-    else:
-        chosen = programs
-    require(len(chosen) == 1, f'expected one Program NCA for {title or "this container"}, found {len(chosen)}')
-    return chosen[0]
+        programs = [r for r in programs if r['title_id'].upper() == title.upper()]
+    require(programs, f'no Program NCA for {title or "this container"}')
+    return programs
 
 
 class Section:
@@ -214,14 +216,54 @@ def extract_exefs(section, out_dir):
     return out
 
 
-def extract_romfs(section, out_file):
-    """IVFC section (RomFS): verify the six hash levels and stream the data level to out_file."""
+def index_romfs(path):
+    """[(path, offset, size)] of every file in a RomFS image; same walk as MacNativeGames' extract_romfs.py."""
+    with path.open('rb') as f:
+        length = path.stat().st_size
+        h = struct.unpack('<10Q', read_at(f, 0, 80))
+        require(h[0] == 80, 'RomFS header')
+        for off, size in ((h[1], h[2]), (h[3], h[4]), (h[5], h[6]), (h[7], h[8])):
+            require(off + size <= length, 'RomFS table bounds')
+        dirs, entries, files, seen_dirs, seen_files, paths = (read_at(f, h[3], h[4]), read_at(f, h[7], h[8]),
+                                                            [], set(), set(), set())
+        todo = [(0, '')]
+        while todo:
+            off, parent = todo.pop()
+            require(off not in seen_dirs and off + 24 <= len(dirs), 'invalid or cyclic RomFS directory')
+            seen_dirs.add(off)
+            _, sibling, child, entry, _, n = struct.unpack_from('<6I', dirs, off)
+            part = dirs[off + 24:off + 24 + n].decode('utf-8')
+            require(part not in ('.', '..') and '/' not in part and '\\' not in part, 'unsafe RomFS name')
+            prefix = parent + part + '/' if part else parent
+            if sibling != 0xffffffff:
+                todo.append((sibling, parent))
+            if child != 0xffffffff:
+                todo.append((child, prefix))
+            while entry != 0xffffffff:
+                require(entry not in seen_files and entry + 32 <= len(entries), 'invalid or cyclic RomFS file')
+                seen_files.add(entry)
+                _, next_entry, data, size, _, n = struct.unpack_from('<IIQQII', entries, entry)
+                name = entries[entry + 32:entry + 32 + n].decode('utf-8')
+                require(name and '/' not in name and '\\' not in name, 'unsafe RomFS file name')
+                filename = prefix + name
+                require(filename not in paths and h[9] + data + size <= length, 'duplicate or out-of-bounds RomFS file')
+                paths.add(filename)
+                files.append((filename, h[9] + data, size))
+                entry = next_entry
+    return sorted(files, key=lambda item: item[0])
+
+
+def extract_romfs(section, out_dir):
+    """IVFC section (RomFS): verify the six hash levels and write romfs.bin plus the index.json the build reads."""
     fs = section.fs
     require(fs[2] == 0 and fs[4] == 3, 'section is not an AES-CTR RomFS')
     require(fs[8:12] == b'IVFC', 'section has no IVFC layout')
     levels = [struct.unpack_from('<QQII', fs, 0x18 + j * 24) for j in range(6)]
     parent = fs[0xc8:0xe8]
     counts = []
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_file = out_dir / 'romfs.bin'
+    digest = hashlib.sha256()
     with out_file.open('wb') as image:
         for level, (offset, size, power, reserved) in enumerate(levels):
             require(12 <= power <= 24 and reserved == 0, 'IVFC block size')
@@ -240,51 +282,65 @@ def extract_romfs(section, out_file):
                     captured.extend(chunk)
                 else:
                     image.write(chunk)
+                    digest.update(chunk)
             counts.append(index)
             if captured is not None:
                 parent = bytes(captured)
-    return dict(levels=counts, size=levels[5][1],
-                sha256=hashlib.file_digest(out_file.open('rb'), 'sha256').hexdigest())
+    files = index_romfs(out_file)
+    manifest = dict(status='pass', source='extracted from the NCA with every IVFC level verified',
+                    romfs_size=levels[5][1], romfs_sha256=digest.hexdigest(),
+                    files=[dict(path=path, offset=offset, size=size) for path, offset, size in files])
+    (out_dir / 'index.json').write_text(json.dumps(manifest) + '\n', encoding='utf-8')
+    return dict(levels=counts, size=levels[5][1], sha256=digest.hexdigest(), files=len(files))
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('dump', type=Path, help='an NSP or XCI file')
     ap.add_argument('--keys', type=Path, required=True, help='prod.keys of the dumping console')
-    ap.add_argument('--title', help='title id of the Program NCA to read (default: the only one)')
-    ap.add_argument('--exefs', type=Path, help='write the ExeFS here')
-    ap.add_argument('--romfs', type=Path, help='write the IVFC RomFS image here')
+    ap.add_argument('--title', help='title id of the Program NCA to read (default: every one)')
+    ap.add_argument('--exefs', type=Path, help='write the ExeFS here (one folder per Program NCA when there are several)')
+    ap.add_argument('--romfs', type=Path, help='write romfs.bin and index.json into this folder')
     ap.add_argument('--expected', type=Path, help='expected-*.json to compare the ExeFS hashes against')
     args = ap.parse_args()
 
     keys = load_keys(args.keys)
-    report = dict(source=args.dump.name, size=args.dump.stat().st_size)
+    size = args.dump.stat().st_size
+    report = dict(source=args.dump.name, size=size, programs=[])
+    expected = json.loads(args.expected.read_text()) if args.expected else None
     with args.dump.open('rb') as f:
-        report['container'], entries = container_entries(f, args.dump.stat().st_size)
+        report['container'], entries = container_entries(f, size)
         tickets = common_tickets(f, entries)
         records = nca_inventory(f, entries, keys)
         report['ncas'] = [{k: v for k, v in r.items() if k != 'header'} for r in records]
-        record, hdr = pick_program(records, args.title)
-        ctr_key = nca_ctr_key(hdr, keys, tickets)
-        report['program'] = {k: v for k, v in record.items() if k != 'header'}
-        if args.exefs:
-            for i in range(4):
-                start, _ = struct.unpack_from('<II', hdr, 0x240 + 16 * i)
-                if start and hdr[0x400 + 512 * i + 2] == 1:
-                    report['exefs'] = extract_exefs(Section(f, record, hdr, ctr_key, i), args.exefs)
-                    break
-        if args.romfs:
-            for i in range(4):
-                start, _ = struct.unpack_from('<II', hdr, 0x240 + 16 * i)
-                if start and hdr[0x400 + 512 * i + 2] == 0:
-                    report['romfs'] = extract_romfs(Section(f, record, hdr, ctr_key, i), args.romfs)
-                    break
-    if args.expected and 'exefs' in report:
-        expected = json.loads(args.expected.read_text())
-        report['expected'] = expected.get('display_version')
-        report['matches'] = {name: report['exefs'].get(name, {}).get('sha256') == sha
-                             for name, sha in expected['exefs_sha256'].items()}
-        report['all_match'] = all(report['matches'].values())
+        chosen = program_ncas(records, args.title)
+        single = len(chosen) == 1
+        for n, record in enumerate(chosen):
+            hdr = record['header']
+            ctr_key = nca_ctr_key(hdr, keys, tickets)
+            entry = {k: v for k, v in record.items() if k != 'header'}
+            if args.exefs:
+                out_dir = args.exefs if single else args.exefs.parent / f'{args.exefs.name}-{record["title_id"]}-{n}'
+                for i in range(4):
+                    start, _ = struct.unpack_from('<II', hdr, 0x240 + 16 * i)
+                    if start and hdr[0x400 + 512 * i + 2] == 1:
+                        entry['exefs_dir'] = out_dir.as_posix()
+                        entry['exefs'] = extract_exefs(Section(f, record, hdr, ctr_key, i), out_dir)
+                        break
+            if args.romfs:
+                out_dir = args.romfs if single else args.romfs.with_name(f'{args.romfs.name}-{record["title_id"]}-{n}')
+                for i in range(4):
+                    start, _ = struct.unpack_from('<II', hdr, 0x240 + 16 * i)
+                    if start and hdr[0x400 + 512 * i + 2] == 0:
+                        entry['romfs_dir'] = out_dir.as_posix()
+                        entry['romfs'] = extract_romfs(Section(f, record, hdr, ctr_key, i), out_dir)
+                        break
+            if expected and 'exefs' in entry:
+                entry['expected'] = expected.get('display_version')
+                entry['matches'] = {name: entry['exefs'].get(name, {}).get('sha256') == sha
+                                    for name, sha in expected['exefs_sha256'].items()}
+                entry['all_match'] = all(entry['matches'].values())
+            report['programs'].append(entry)
     print(json.dumps(report, indent=2))
 
 

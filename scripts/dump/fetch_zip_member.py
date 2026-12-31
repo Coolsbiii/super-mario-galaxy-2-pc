@@ -69,7 +69,7 @@ def central_directory(url: str, size: int) -> dict:
     cd = get_range(url, cd_off, cd_off + cd_size - 1)
     entries, p = {}, 0
     while p + CD_ENTRY.size <= len(cd) and cd[p:p + 4] == b'PK\x01\x02':
-        (_, _, _, _, method, _, _, _, _, _, csize, usize, nlen, elen, clen, _, _, _, loff) = \
+        (_, _, _, _, method, _, _, _, csize, usize, nlen, elen, clen, _, _, _, loff) = \
             CD_ENTRY.unpack_from(cd, p)
         name = cd[p + CD_ENTRY.size:p + CD_ENTRY.size + nlen].decode('utf-8', errors='replace')
         extra = cd[p + CD_ENTRY.size + nlen:p + CD_ENTRY.size + nlen + elen]

@@ -38,7 +38,7 @@ permissions:
 jobs:
   read:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -60,7 +60,8 @@ jobs:
           NSP_URL: ${{ inputs.nsp_url || 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D%2F%5B0100FD8022DAA000%5D%20%5Bv131072%5D%20%281G%2B1U%29.nsp' }}
         run: |
           mkdir -p build/dump
-          curl -fL --retry 5 --retry-delay 15 -C - -o build/dump/dump.nsp "$NSP_URL"
+          curl -fL --retry 5 --retry-delay 15 -C - -o build/dump/dump.nsp "$NSP_URL" \
+            -w 'downloaded %{size_download} bytes in %{time_total} s at %{speed_download} B/s\n'
           stat -c '%s bytes' build/dump/dump.nsp
       - name: Check the size
         env:

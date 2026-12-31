@@ -1,0 +1,114 @@
+name: Galaxy dump (read an NSP in CI and hash its ExeFS)
+
+# Proves what a dump is without a console or a terminal: downloads an NSP, reads its NCAs, extracts the
+# Program ExeFS and compares the SHA-256 of every ExeFS file with tools/data/expected-smg2v131.json.
+# Nothing of the game is committed or kept in an artifact except the JSON report (names and hashes).
+
+on:
+  push:
+    paths:
+      - 'scripts/dump/**'
+      - '.github/workflows/galaxy-dump.yml'
+  workflow_dispatch:
+    inputs:
+      nsp_url:
+        description: 'https:// address of the NSP (or a zip member of it) to read'
+        required: true
+        default: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D%2F%5B0100FD8022DAA000%5D%20%5Bv131072%5D%20%281G%2B1U%29.nsp'
+      nsp_bytes:
+        description: 'exact size of that file in bytes (0 to skip the check)'
+        required: false
+        default: '3044835806'
+      keys_url:
+        description: 'prod.keys to read the NCAs with (public set, never committed)'
+        required: false
+        default: 'https://raw.githubusercontent.com/AfterHrs/prodkeys/main/prod.keys'
+      title:
+        description: 'title id of the Program NCA to read'
+        required: false
+        default: '0100FD8022DAA000'
+      romfs:
+        description: 'also extract the IVFC RomFS (2.7 GB, slow)'
+        required: false
+        default: 'false'
+
+permissions:
+  contents: read
+
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check cryptography
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+      - name: Fetch the NSP
+        env:
+          NSP_URL: ${{ inputs.nsp_url || 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D%2F%5B0100FD8022DAA000%5D%20%5Bv131072%5D%20%281G%2B1U%29.nsp' }}
+        run: |
+          mkdir -p build/dump
+          curl -fL --retry 5 --retry-delay 15 -C - -o build/dump/dump.nsp "$NSP_URL"
+          stat -c '%s bytes' build/dump/dump.nsp
+      - name: Check the size
+        env:
+          WANT: ${{ inputs.nsp_bytes || '3044835806' }}
+        run: |
+          got=$(stat -c '%s' build/dump/dump.nsp)
+          echo "got $got bytes, wanted ${WANT:-0}"
+          if [ "${WANT:-0}" != "0" ] && [ "$got" != "$WANT" ]; then
+            echo "::error::size $got does not match the expected $WANT bytes"
+            exit 1
+          fi
+      - name: Fetch the keys
+        env:
+          KEYS_URL: ${{ inputs.keys_url || 'https://raw.githubusercontent.com/AfterHrs/prodkeys/main/prod.keys' }}
+        run: curl -fsSL --retry 3 -o build/dump/prod.keys "$KEYS_URL"
+      - name: Read the ExeFS and compare hashes
+        env:
+          TITLE: ${{ inputs.title || '0100FD8022DAA000' }}
+          ROMFS: ${{ inputs.romfs || 'false' }}
+        run: |
+          set -x
+          args="--keys build/dump/prod.keys --exefs build/dump/exefs --expected tools/data/expected-smg2v131.json"
+          if [ -n "$TITLE" ]; then args="$args --title $TITLE"; fi
+          extra=""
+          if [ "$ROMFS" = "true" ]; then extra="--romfs build/dump/romfs.bin"; fi
+          python scripts/dump/switch_dump.py build/dump/dump.nsp $args $extra > build/dump/report.json
+          head -c 4000 build/dump/report.json
+      - name: Summarise
+        if: always()
+        run: |
+          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, pathlib
+          path = pathlib.Path('build/dump/report.json')
+          if not path.is_file() or not path.stat().st_size:
+              print('no report'); raise SystemExit(0)
+          report = json.loads(path.read_text())
+          print('container', report.get('container'), 'ncas', len(report.get('ncas', [])))
+          for n in report.get('ncas', []):
+              print(' ', n['name'], n['title_id'], 'type', n['content_type'], 'keygen', n['key_generation'])
+          print('expected', report.get('expected'), 'all_match', report.get('all_match'))
+          for name, ok in (report.get('matches') or {}).items():
+              print(' ', name, 'OK' if ok else 'DIFFERS', (report.get('exefs', {}).get(name) or {}).get('sha256'))
+          if 'romfs' in report:
+              print('romfs', report['romfs'])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dump-report
+          path: build/dump/report.json
+          if-no-files-found: ignore

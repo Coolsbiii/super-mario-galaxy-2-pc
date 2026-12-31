@@ -76,7 +76,7 @@ jobs:
           TITLE: ${{ inputs.title || '' }}
         run: |
           mkdir -p build/dump build/extracted/smg2v131
-          curl -fL --retry 5 --retry-delay 15 -C - -o build/dump/dump.nsp "$NSP_URL"
+          python scripts/dump/fetch_parallel.py "$NSP_URL" build/dump/dump.nsp --connections 12 --size 3044835806
           curl -fsSL --retry 3 -o build/dump/prod.keys https://raw.githubusercontent.com/AfterHrs/prodkeys/main/prod.keys
           args="--keys build/dump/prod.keys --exefs build/extracted/smg2v131/exefs --romfs build/extracted/smg2v131/romfs --expected tools/data/expected-smg2v131.json"
           if [ -n "$TITLE" ]; then args="$args --title $TITLE"; fi
@@ -113,25 +113,25 @@ jobs:
             --deps build/ci-toolchain/runtime/deps \
             --exefs build/extracted/smg2v131/exefs --romfs build/extracted/smg2v131/romfs \
             --jobs 4
-      - name: Boot headless and print the log
+      - name: Boot headless and photograph the title
         run: |
           set +e
+          mkdir -p build/playtest/shots
           cp build/ci-toolchain/llvm/sysroot/usr/lib/x86_64-linux-gnu/libSDL3.so.0 build/smg2v131/
-          export GALAXY_HEADLESS=1 GALAXY_VOLUME=0 GALAXY_STALL_DUMP=10
-          export GALAXY_PROFILE_DIR="$GITHUB_WORKSPACE/build/profile-ci"
           export GALAXY_VULKAN_DRIVER=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-          timeout 600 xvfb-run -a ./build/smg2v131/galaxy --seconds "${{ inputs.seconds || '40' }}" \
-            > build/boot.out 2>&1
-          code=$?
-          echo "exit $code"
-          tail -n 80 build/boot.out
-          tail -n 200 build/smg2v131/logs/galaxy.log 2>/dev/null || true
+          python scripts/playtest/run_playtest.py --exe build/smg2v131/galaxy \
+            --script scripts/playtest/title.txt --seconds "${{ inputs.seconds || '90' }}" \
+            --shots build/playtest/shots --report build/playtest/report.txt \
+            --profile build/profile-ci --shot-frames 60,300,900,1800,2700,3600,4500,5400
+          echo "exit $?"
+          tail -n 60 build/playtest/report.log
+          tail -n 120 build/smg2v131/logs/galaxy.log 2>/dev/null || true
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: galaxy-ci-logs
           path: |
-            build/boot.out
+            build/playtest/
             build/smg2v131/logs/
           if-no-files-found: ignore

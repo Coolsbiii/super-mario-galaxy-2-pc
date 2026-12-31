@@ -1,0 +1,3 @@
+# Power-on to the title screen: no presses. The run photographs the frames in GALAXY_SHOT_FRAMES (run_playtest.py
+# --shot-frames) and its log says how far the world clock and the presents got.
+# Later stages add presses here, timed with `wait file <name>` (docs/CONTROLS-PC.md, "Scripted runs").

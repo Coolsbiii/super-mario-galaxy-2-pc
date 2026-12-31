@@ -60,8 +60,7 @@ jobs:
           NSP_URL: ${{ inputs.nsp_url || 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D%2F%5B0100FD8022DAA000%5D%20%5Bv131072%5D%20%281G%2B1U%29.nsp' }}
         run: |
           mkdir -p build/dump
-          curl -fL --retry 5 --retry-delay 15 -C - -o build/dump/dump.nsp "$NSP_URL" \
-            -w 'downloaded %{size_download} bytes in %{time_total} s at %{speed_download} B/s\n'
+          python scripts/dump/fetch_parallel.py "$NSP_URL" build/dump/dump.nsp --connections 12 --size "${{ inputs.nsp_bytes || '3044835806' }}"
           stat -c '%s bytes' build/dump/dump.nsp
       - name: Check the size
         env:

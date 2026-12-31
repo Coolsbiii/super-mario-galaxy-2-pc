@@ -41,9 +41,10 @@ def probe(url: str) -> tuple[int, str, bool]:
         return total, r.geturl(), r.status == 206 and '/' in cr
 
 
-def fetch_chunk(url: str, out: str, start: int, end: int) -> None:
-    """Write bytes [start, end] to out at their offset; retries the chunk on any error."""
+def fetch_chunk(url: str, out: str, start: int, end: int, write_at: int | None = None) -> None:
+    """Write bytes [start, end] of url to out at write_at (default start); retries the chunk on any error."""
     want = end - start + 1
+    at = start if write_at is None else write_at
     for attempt in range(1, TRIES + 1):
         try:
             req = urllib.request.Request(url, headers={'User-Agent': UA, 'Range': f'bytes={start}-{end}'})
@@ -60,7 +61,7 @@ def fetch_chunk(url: str, out: str, start: int, end: int) -> None:
                         block = r.read(1 << 20)
                         if not block:
                             break
-                        os.pwrite(fd, block, start + got)
+                        os.pwrite(fd, block, at + got)
                         got += len(block)
                 finally:
                     os.close(fd)

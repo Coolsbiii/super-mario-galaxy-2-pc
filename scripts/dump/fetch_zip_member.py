@@ -147,7 +147,7 @@ def main() -> int:
             except queue.Empty:
                 return
             try:
-                fetch_chunk(args.url, args.out, start + a, start + b)
+                fetch_chunk(args.url, args.out, start + a, start + b, a)
             except BaseException as e:                # noqa: BLE001 - reported after the pool joins
                 with lock:
                     errors.append(e)

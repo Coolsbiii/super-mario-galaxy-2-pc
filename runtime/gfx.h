@@ -44,6 +44,15 @@ void vk_guest_layer_crop(int x, int y, int w, int h);       // nn::vi::SetLayerC
 void gfx_guest_window_start(void);                         // opens the window the game's surface is made on
 const char *gfx_window_present_mode(void);                 // "game": the game picks its swapchain's present mode
 
+// ---- shots of presented frames for scripted runs (vk_shot.c): GALAXY_SHOT_FRAMES lists presented frames
+// ("120,600,1800"), GALAXY_SHOT_DIR the folder they go to as shot-<frame>.png. Off unless the list is set.
+#include <vulkan/vulkan.h>
+int vk_shot_wanted(uint64_t frame);                        // 1 when this presented frame is one of them
+int vk_shot_record(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkDevice dev, VkPhysicalDevice pd,
+                   VkExtent2D extent);                     // records the copy, image back in `from`; 1 when recorded
+void vk_shot_write(VkDevice dev, VkQueue queue, VkFormat format, VkExtent2D extent, const int crop[4], uint64_t frame);
+void vk_shot_release(VkDevice dev);                        // before the device goes away
+
 // ---- statistics and frames (vk_guest.c counts the presents; boot.c prints them)
 typedef struct { uint64_t frames, validation_errors; } GfxStats;
 extern GfxStats gfx_counters;

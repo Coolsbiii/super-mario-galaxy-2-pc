@@ -1,0 +1,52 @@
+name: Galaxy setup zip (one-click for Windows)
+
+# Packs scripts/setup (Set-Up.bat, Set-Up.ps1) with this fork's notes into galaxy2-pc-setup-<version>.zip and keeps it
+# on the `latest` release. The zip carries no game data: the setup downloads Galaxy Recomp's own installer from the
+# upstream release and runs it on the player's own dump.
+
+on:
+  push:
+    paths:
+      - '.github/workflows/galaxy-setup.yml'
+      - 'scripts/setup/**'
+      - 'docs/AMD-7900GRE.md'
+      - 'README-GALAXY2-PC.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Pack
+        run: |
+          set -e
+          name="galaxy2-pc-setup-$(cat VERSION)-$(git rev-parse --short=7 HEAD)"
+          mkdir -p dist/$name
+          cp scripts/setup/Set-Up.bat scripts/setup/Set-Up.ps1 dist/$name/
+          cp README-GALAXY2-PC.md dist/$name/README.md
+          [ -f docs/AMD-7900GRE.md ] && cp docs/AMD-7900GRE.md dist/$name/AMD-7900GRE.md
+          (cd dist && zip -r "$name.zip" "$name")
+          sha256sum dist/$name.zip | tee dist/sha256.txt
+          echo "ZIP_NAME=$name.zip" >> "$GITHUB_ENV"
+      - name: Publish to the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create latest --repo "$GITHUB_REPOSITORY" --title "Galaxy 2 PC setup (latest)" \
+              --notes "galaxy2-pc-setup: unzip, run Set-Up.bat, point it at your own dump of Super Mario Galaxy 2 (Switch, update 1.3.1)."
+          gh release upload latest "dist/$ZIP_NAME" --repo "$GITHUB_REPOSITORY" --clobber
+      - run: |
+          {
+            echo "### $ZIP_NAME"
+            cat dist/sha256.txt
+            echo "https://github.com/$GITHUB_REPOSITORY/releases/download/latest/$ZIP_NAME"
+          } >> "$GITHUB_STEP_SUMMARY"

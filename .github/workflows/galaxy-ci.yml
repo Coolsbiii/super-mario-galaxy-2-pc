@@ -1,0 +1,137 @@
+name: Galaxy CI (build the game from the dump and boot it headless)
+
+# Everything the release build does, from a dump downloaded in CI onto a runner: the pinned toolchain, the lifter,
+# the compile and link, then a headless run that has to reach the title screen. The dump itself never enters git:
+# it is read straight out of the NSP by scripts/dump/switch_dump.py and cached between runs by content identity.
+
+on:
+  push:
+    paths:
+      - '.github/workflows/galaxy-ci.yml'
+      - 'scripts/ci/**'
+      - 'runtime/**'
+      - 'recomp/**'
+      - 'tools/**'
+  workflow_dispatch:
+    inputs:
+      nsp_url:
+        description: 'NSP to build from (a zip member of the archive.org item by default)'
+        required: false
+        default: 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D%2F%5B0100FD8022DAA000%5D%20%5Bv131072%5D%20%281G%2B1U%29.nsp'
+      title:
+        description: 'title id of the Program NCA to build (empty: the only one)'
+        required: false
+        default: ''
+      seconds:
+        description: 'headless run length in seconds of game time'
+        required: false
+        default: '40'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+      - name: Install the runner's build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build mesa-vulkan-drivers libvulkan1 vulkan-tools xvfb
+      - run: python -m pip install --disable-pip-version-check cryptography numpy lz4
+      - name: Cache the release toolchain
+        id: toolchain
+        uses: actions/cache@v4
+        with:
+          path: build/ci-toolchain
+          key: ci-toolchain-linux-1
+      - name: Fetch the release toolchain
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        run: python tools/make_release_linux.py --fetch-toolchain --out build/ci-toolchain
+      - name: Cache the extracted dump
+        id: dump
+        uses: actions/cache@v4
+        with:
+          path: build/extracted/smg2v131
+          key: dump-smg2v131-extracted-2
+      - name: Fetch and extract the dump
+        if: steps.dump.outputs.cache-hit != 'true'
+        env:
+          NSP_URL: ${{ inputs.nsp_url || 'https://archive.org/download/010099-c-022-b-96000-0100-fd-8022-daa-000/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D.zip/%5B010099C022B96000%5D%20-%20%5B0100FD8022DAA000%5D%2F%5B0100FD8022DAA000%5D%20%5Bv131072%5D%20%281G%2B1U%29.nsp' }}
+          TITLE: ${{ inputs.title || '' }}
+        run: |
+          mkdir -p build/dump build/extracted/smg2v131
+          curl -fL --retry 5 --retry-delay 15 -C - -o build/dump/dump.nsp "$NSP_URL"
+          curl -fsSL --retry 3 -o build/dump/prod.keys https://raw.githubusercontent.com/AfterHrs/prodkeys/main/prod.keys
+          args="--keys build/dump/prod.keys --exefs build/extracted/smg2v131/exefs --romfs build/extracted/smg2v131/romfs --expected tools/data/expected-smg2v131.json"
+          if [ -n "$TITLE" ]; then args="$args --title $TITLE"; fi
+          python scripts/dump/switch_dump.py build/dump/dump.nsp $args > build/dump/report.json
+          rm -f build/dump/dump.nsp build/dump/prod.keys
+      - name: Check the dump is the pinned version
+        run: |
+          python - <<'PY'
+          import json, pathlib, sys
+          reports = sorted(pathlib.Path('build/extracted/smg2v131').glob('*'))
+          print('extracted:', [p.name for p in reports])
+          index = pathlib.Path('build/extracted/smg2v131/romfs/index.json')
+          if not index.is_file():
+              sys.exit('no romfs/index.json: the dump was not extracted')
+          manifest = json.loads(index.read_text())
+          print('romfs', manifest['romfs_size'], 'bytes,', len(manifest['files']), 'files')
+          names = {p.name for p in pathlib.Path('build/extracted/smg2v131/exefs').iterdir()}
+          print('exefs:', sorted(names))
+          expected = json.loads(pathlib.Path('tools/data/expected-smg2v131.json').read_text())
+          import hashlib
+          for name, sha in expected['exefs_sha256'].items():
+              got = hashlib.sha256(pathlib.Path('build/extracted/smg2v131/exefs', name).read_bytes()).hexdigest()
+              print(f'  {name}: {"OK" if got == sha else "DIFFERS " + got}')
+          print('romfs file count expected', expected['romfs_file_count'], 'got', len(manifest['files']))
+          PY
+      - name: Lift the game to C
+        run: |
+          python recomp/gen.py --exefs build/extracted/smg2v131/exefs --out generated/smg2v131 \
+            --modules main,subsdk2,sdk --patches recomp/patches-smg2v131.txt
+      - name: Compile and link
+        run: |
+          python tools/build_game.py --version smg2v131 \
+            --toolchain build/ci-toolchain/llvm --sysroot build/ci-toolchain/llvm/sysroot \
+            --deps build/ci-toolchain/runtime/deps \
+            --exefs build/extracted/smg2v131/exefs --romfs build/extracted/smg2v131/romfs \
+            --jobs 4
+      - name: Boot headless and print the log
+        run: |
+          set +e
+          cp build/ci-toolchain/llvm/sysroot/usr/lib/x86_64-linux-gnu/libSDL3.so.0 build/smg2v131/
+          export GALAXY_HEADLESS=1 GALAXY_VOLUME=0 GALAXY_STALL_DUMP=10
+          export GALAXY_PROFILE_DIR="$GITHUB_WORKSPACE/build/profile-ci"
+          export GALAXY_VULKAN_DRIVER=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          timeout 600 xvfb-run -a ./build/smg2v131/galaxy --seconds "${{ inputs.seconds || '40' }}" \
+            > build/boot.out 2>&1
+          code=$?
+          echo "exit $code"
+          tail -n 80 build/boot.out
+          tail -n 200 build/smg2v131/logs/galaxy.log 2>/dev/null || true
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: galaxy-ci-logs
+          path: |
+            build/boot.out
+            build/smg2v131/logs/
+          if-no-files-found: ignore

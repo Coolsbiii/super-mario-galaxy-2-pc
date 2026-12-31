@@ -855,15 +855,18 @@ static void present_one(GuestSwap *s, uint32_t i, uint32_t nwait, const VkSemaph
     const char *shot = NULL;
     int crop[4];
     crop_rect(s, crop);
+    uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    int shot_here = vk_shot_wanted(frame);   // GALAXY_SHOT_FRAMES: this frame's picture goes to a file
     MenuTarget mt = {G.inst, G.pd, G.dev, G.family, G.queue, G.real_format, G.real_extent.width, G.real_extent.height,
                      crop[2], crop[3], 1, NULL};
-    int overlay = show && menu_overlay_frame(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), &mt, &shot);
+    int overlay = show && menu_overlay_frame(frame, &mt, &shot);
     VkCommandBuffer cb = s->cmd[i];
     check(vkResetFences(G.dev, 1, &s->done[i]), "resetting a fence");
     check(vkResetCommandBuffer(cb, 0), "resetting the blit");
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     check(vkBeginCommandBuffer(cb, &bi), "beginning the blit");
+    if (shot_here) vk_shot_record(cb, s->img[i], GAME_IMAGE_LAYOUT, G.dev, G.pd, s->extent);
     if (show) {
         VkImage dst = G.real_img[ri];
         VkImageLayout game = GAME_IMAGE_LAYOUT;
@@ -923,6 +926,7 @@ static void present_one(GuestSwap *s, uint32_t i, uint32_t nwait, const VkSemaph
                        .pWaitDstStageMask = stages, .commandBufferCount = 1, .pCommandBuffers = &cb,
                        .signalSemaphoreCount = show ? 1 : 0, .pSignalSemaphores = &G.rendered[ri]};
     check(vkQueueSubmit(G.queue, 1, &si, s->done[i]), "submitting the blit");
+    if (shot_here) vk_shot_write(G.dev, G.queue, s->format, s->extent, crop, frame);
     if (!show) return;
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1,
                            .pWaitSemaphores = &G.rendered[ri], .swapchainCount = 1, .pSwapchains = &G.real,
@@ -1084,6 +1088,7 @@ static void ov_destroy_device(Cpu *c) {
         pi_pool = VK_NULL_HANDLE;
     }
     vk_queue_unlock();
+    vk_shot_release(arg_p(c, 0));   // the staging buffer of GALAXY_SHOT_FRAMES, if any
     vkDestroyDevice(arg_p(c, 0), NULL);
     ret_x(c, 0);
 }

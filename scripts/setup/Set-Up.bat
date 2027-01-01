@@ -1,5 +1,4 @@
 @echo off
-rem Starts Set-Up.ps1 without changing any system setting; arguments are passed on to it.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0Set-Up.ps1" %*
-echo.
-pause
+rem Opens the setup window. A folder dragged onto this file is passed on as the dump folder.
+powershell -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0Set-Up.ps1" %*
+if errorlevel 1 pause

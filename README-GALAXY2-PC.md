@@ -10,9 +10,10 @@ upstream README says about the project, its credits and its licences still stand
    `Set-Up.ps1` and these notes, and no game data.
 2. Put your own dump where the setup can read it: a folder holding `exefs\` (with `main`, `sdk`, `subsdk2`,
    `main.npdm` of **update 1.3.1**) and `romfs\` (the base RomFS with the update merged), as folders.
-3. Run `Set-Up.bat` and follow the four lines it prints. It looks for the dump itself (next to the script, in
-   Downloads, on the Desktop, in `C:\Games`), or you drag your dump folder straight onto `Set-Up.bat`. Or pass them:
-   `Set-Up.bat C:\Games\Galaxy2\dump C:\Games\Galaxy2\game`.
+3. Run `Set-Up.bat`: a window opens with your dump folder already filled in if it found it (next to the script, in
+   Downloads, on the Desktop, in `C:\Games`). Press **Browse…** to pick it, or drag your dump folder onto
+   `Set-Up.bat`. Press **Install and play**; the window shows each step, the installer's own progress and a bar that
+   fills up. Arguments work too: `Set-Up.bat C:\Games\Galaxy2\dump C:\Games\Galaxy2\game`.
 4. Wait about two to five minutes: the script downloads Galaxy Recomp's own installer from the upstream release,
    which lifts and compiles the game from your dump on this PC, then writes the `galaxy.ini` settings for this card
    and a `Play.bat`.

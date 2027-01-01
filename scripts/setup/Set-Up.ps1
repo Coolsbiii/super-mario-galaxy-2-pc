@@ -133,17 +133,39 @@ $form.Controls.Add($head)
 $title = New-Object System.Windows.Forms.Label
 $title.Text = "Super Mario Galaxy 2"
 $title.Location = New-Object System.Drawing.Point(24, 10)
-$title.Size = New-Object System.Drawing.Size(600, 30)
+$title.Size = New-Object System.Drawing.Size(400, 30)
 $title.Font = New-Object System.Drawing.Font("Segoe UI", 18, [System.Drawing.FontStyle]::Bold)
 $title.ForeColor = $paper
 $head.Controls.Add($title)
 $sub = New-Object System.Windows.Forms.Label
 $sub.Text = "Install it from your own dump, then set your controller, keyboard and buttons"
 $sub.Location = New-Object System.Drawing.Point(26, 44)
-$sub.Size = New-Object System.Drawing.Size(600, 20)
+$sub.Size = New-Object System.Drawing.Size(400, 20)
 $sub.Font = New-Object System.Drawing.Font("Segoe UI", 9)
 $sub.ForeColor = $muted
 $head.Controls.Add($sub)
+
+# Official art: Nintendo's own eShop banner for the game (title 0100FD8022DAA000), fetched once into art\ beside this
+# script and shown in the header; without it the window is simply the plain one.
+$art = Join-Path $here "art\smg2-banner.jpg"
+if (-not (Test-Path $art)) {
+    try {
+        New-Item -ItemType Directory -Force (Split-Path $art -Parent) | Out-Null
+        $ProgressPreference = "SilentlyContinue"
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -OutFile $art `
+            -Uri "https://img-eshop.cdn.nintendo.net/i/8bbdbdd29d7f552054aa65c07fcd3a9b3c3dafdb590ccbec28e97a582c69d4ad.jpg"
+    } catch { }
+}
+if (Test-Path $art) {
+    try {
+        $pic = New-Object System.Windows.Forms.PictureBox
+        $pic.Image = [System.Drawing.Image]::FromFile($art)
+        $pic.SizeMode = "Zoom"
+        $pic.Location = New-Object System.Drawing.Point(436, 5)
+        $pic.Size = New-Object System.Drawing.Size(200, 60)
+        $head.Controls.Add($pic)
+    } catch { }
+}
 
 $tabs = New-Object System.Windows.Forms.TabControl
 $tabs.Location = New-Object System.Drawing.Point(16, 80)

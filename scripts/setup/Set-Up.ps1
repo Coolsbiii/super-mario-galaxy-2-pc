@@ -117,7 +117,7 @@ $good = [System.Drawing.Color]::FromArgb(90, 205, 130)
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "Super Mario Galaxy 2 - Setup and controls"
-$form.ClientSize = New-Object System.Drawing.Size(660, 560)
+$form.ClientSize = New-Object System.Drawing.Size(660, 620)
 $form.StartPosition = "CenterScreen"
 $form.BackColor = $ink
 $form.ForeColor = $paper
@@ -127,19 +127,24 @@ $form.MaximizeBox = $false
 
 $head = New-Object System.Windows.Forms.Panel
 $head.Location = New-Object System.Drawing.Point(0, 0)
-$head.Size = New-Object System.Drawing.Size(660, 70)
+$head.Size = New-Object System.Drawing.Size(660, 130)
 $head.BackColor = $panel
 $form.Controls.Add($head)
 $title = New-Object System.Windows.Forms.Label
 $title.Text = "Super Mario Galaxy 2"
-$title.Location = New-Object System.Drawing.Point(24, 10)
+$title.Location = New-Object System.Drawing.Point(24, 84)
+$title.Size = New-Object System.Drawing.Size(600, 28)
+$title.Font = New-Object System.Drawing.Font("Segoe UI", 16, [System.Drawing.FontStyle]::Bold)
+$title.BackColor = [System.Drawing.Color]::Transparent
+$head.Controls.Add($title)
 $title.Size = New-Object System.Drawing.Size(400, 30)
 $title.Font = New-Object System.Drawing.Font("Segoe UI", 18, [System.Drawing.FontStyle]::Bold)
 $title.ForeColor = $paper
 $head.Controls.Add($title)
 $sub = New-Object System.Windows.Forms.Label
 $sub.Text = "Install it from your own dump, then set your controller, keyboard and buttons"
-$sub.Location = New-Object System.Drawing.Point(26, 44)
+$sub.Location = New-Object System.Drawing.Point(26, 110)
+$sub.BackColor = [System.Drawing.Color]::Transparent
 $sub.Size = New-Object System.Drawing.Size(400, 20)
 $sub.Font = New-Object System.Drawing.Font("Segoe UI", 9)
 $sub.ForeColor = $muted
@@ -158,17 +163,13 @@ if (-not (Test-Path $art)) {
 }
 if (Test-Path $art) {
     try {
-        $pic = New-Object System.Windows.Forms.PictureBox
-        $pic.Image = [System.Drawing.Image]::FromFile($art)
-        $pic.SizeMode = "Zoom"
-        $pic.Location = New-Object System.Drawing.Point(436, 5)
-        $pic.Size = New-Object System.Drawing.Size(200, 60)
-        $head.Controls.Add($pic)
+        $head.BackgroundImage = [System.Drawing.Image]::FromFile($art)
+        $head.BackgroundImageLayout = "Zoom"
     } catch { }
 }
 
 $tabs = New-Object System.Windows.Forms.TabControl
-$tabs.Location = New-Object System.Drawing.Point(16, 80)
+$tabs.Location = New-Object System.Drawing.Point(16, 140)
 $tabs.Size = New-Object System.Drawing.Size(628, 464)
 $form.Controls.Add($tabs)
 $tabInstall = New-Object System.Windows.Forms.TabPage
